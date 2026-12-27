@@ -5,6 +5,7 @@ struct RemoteView: View {
     @State private var feedback = 0
     @State private var showKeyboard = false
     @State private var pairing: SavedTV?
+    @State private var showDiagnostics = false
 
     var body: some View {
         GeometryReader { geometry in
@@ -28,6 +29,10 @@ struct RemoteView: View {
         .sensoryFeedback(.impact(weight: .light), trigger: feedback)
         .sheet(isPresented: $showKeyboard) { KeyboardView(press: press) }
         .sheet(item: $pairing) { PairingView(tv: $0) }
+        .sheet(isPresented: $showDiagnostics) { DiagnosticsView() }
+        #if DEBUG
+        .onAppear { if CommandLine.arguments.contains("-diagnostico") { showDiagnostics = true } }
+        #endif
     }
 
     private var header: some View {
@@ -35,6 +40,7 @@ struct RemoteView: View {
             Menu {
                 Button("Reconectar", systemImage: "arrow.clockwise") { Task { await controller.connect() } }
                 Button("Emparejar de nuevo", systemImage: "link") { pairing = controller.tv }
+                Button("Diagnóstico", systemImage: "waveform.path.ecg") { showDiagnostics = true }
                 Button("Cambiar de tele", systemImage: "tv", role: .destructive) { controller.forget() }
             } label: {
                 VStack(alignment: .leading, spacing: 2) {

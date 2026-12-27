@@ -8,6 +8,7 @@ struct SetupView: View {
     @State private var error: String?
     @State private var showManual = false
     @State private var address = ""
+    @State private var showDiagnostics = false
 
     var body: some View {
         ScrollView {
@@ -76,12 +77,18 @@ struct SetupView: View {
                     }
                     .padding(.top, 12)
                 }
+
+                // Acá todavía no hay menú, y es donde suelen fallar la búsqueda y el emparejamiento.
+                Button("Ver diagnóstico", systemImage: "waveform.path.ecg") { showDiagnostics = true }
+                    .fontWeight(.semibold)
             }
             .padding(.horizontal, 20)
+            .padding(.bottom, 24)
         }
         .onAppear { discovery.start() }
         .onDisappear { discovery.stop() }
         .sheet(item: $target) { PairingView(tv: $0) }
+        .sheet(isPresented: $showDiagnostics) { DiagnosticsView() }
     }
 
     private func pick(_ name: String) {

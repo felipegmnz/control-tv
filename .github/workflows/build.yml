@@ -41,6 +41,9 @@ jobs:
           sleep 6
           mkdir -p build/capturas
           xcrun simctl io "$UDID" screenshot build/capturas/control.png
+          xcrun simctl launch --terminate-running-process "$UDID" com.felipegimenez.controltv -demo -diagnostico
+          sleep 6
+          xcrun simctl io "$UDID" screenshot build/capturas/diagnostico.png
           cp /tmp/mock_tv/widget-*.png build/capturas/
       - name: Armar el instalador
         run: |
