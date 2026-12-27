@@ -36,7 +36,7 @@ final class RemoteSession {
         try await connection.open()
         Task { await readLoop() }
         try await withDeadline(8, on: connection) {
-            try await withCheckedThrowingContinuation { continuation in
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                 if let failure { continuation.resume(throwing: failure) }
                 else if isReady { continuation.resume() }
                 else { ready = continuation }
