@@ -1,0 +1,62 @@
+name: Compilar
+on:
+  push: { branches: [main] }
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  ios:
+    runs-on: macos-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generar el proyecto
+        run: |
+          xcodebuild -version
+          command -v xcodegen || brew install xcodegen
+          xcodegen generate
+      - name: Encender la tele simulada
+        run: |
+          mkdir -p build
+          python3 -m venv /tmp/venv
+          /tmp/venv/bin/pip install -q androidtvremote2==0.3.3 pyOpenSSL
+          nohup /tmp/venv/bin/python tools/mock_tv.py > build/mock.log 2>&1 &
+          for i in $(seq 20); do grep -q listo build/mock.log && break; sleep 1; done
+          cat build/mock.log
+      - name: Probar en el simulador
+        run: |
+          set -o pipefail
+          UDID=$(xcrun simctl list devices available -j | python3 -c "
+          import json, sys
+          found = [d['udid'] for k, v in json.load(sys.stdin)['devices'].items() if 'iOS' in k for d in v if d['name'].startswith('iPhone')]
+          print(found[-1])")
+          echo "UDID=$UDID" >> "$GITHUB_ENV"
+          xcodebuild test -project ControlTV.xcodeproj -scheme ControlTV -destination "id=$UDID" \
+            -derivedDataPath build/dd 2>&1 | tee build/test.log | grep -E "error:|warning: .*swift|Test Case|TEST|failed" 
+      - name: Capturas
+        run: |
+          xcrun simctl bootstatus "$UDID" -b
+          xcrun simctl install "$UDID" build/dd/Build/Products/Debug-iphonesimulator/ControlTV.app
+          xcrun simctl launch "$UDID" com.felipegimenez.controltv -demo
+          sleep 6
+          mkdir -p build/capturas
+          xcrun simctl io "$UDID" screenshot build/capturas/control.png
+          cp /tmp/mock_tv/widget-*.png build/capturas/
+      - name: Armar el instalador
+        run: |
+          set -o pipefail
+          xcodebuild build -project ControlTV.xcodeproj -scheme ControlTV -configuration Release \
+            -destination "generic/platform=iOS" -derivedDataPath build/device \
+            CODE_SIGNING_ALLOWED=NO 2>&1 | tee build/device.log | grep -E "error:|BUILD" 
+          mkdir -p build/ipa/Payload
+          cp -R build/device/Build/Products/Release-iphoneos/ControlTV.app build/ipa/Payload/
+          ls build/ipa/Payload/ControlTV.app build/ipa/Payload/ControlTV.app/PlugIns
+          (cd build/ipa && zip -qry ../ControlTV.ipa Payload)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ControlTV
+          path: |
+            build/ControlTV.ipa
+            build/capturas
+            build/*.log
