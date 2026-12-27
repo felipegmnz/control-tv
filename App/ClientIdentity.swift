@@ -22,6 +22,9 @@ enum ClientIdentity {
             ] as [CFString: Any],
         ]
         guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, &error) else {
+            if let error = error?.takeRetainedValue() {
+                DiagnosticLog.shared.record(.keychainFailed(OSStatus(truncatingIfNeeded: CFErrorGetCode(error))))
+            }
             throw TVError.identity("clave")
         }
         guard let certificate = SecCertificateCreateWithData(nil, Data(try selfSigned(key)) as CFData) else {
@@ -33,8 +36,10 @@ enum ClientIdentity {
             kSecAttrAccessible: kSecAttrAccessibleAfterFirstUnlock,
         ] as CFDictionary, nil)
         guard status == errSecSuccess || status == errSecDuplicateItem, let identity = find() else {
+            DiagnosticLog.shared.record(.keychainFailed(status))
             throw TVError.identity("llavero \(status)")
         }
+        DiagnosticLog.shared.record(.identityCreated)
         return identity
     }
 

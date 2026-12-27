@@ -7,14 +7,26 @@ import Foundation
 final class PairingSession {
     private let connection: FramedConnection
     private let identity: SecIdentity
+    /// Entre el inicio y el resultado, para registrar un solo final.
+    private var pending = false
 
     init(tv: SavedTV) throws {
-        identity = try ClientIdentity.loadOrCreate()
-        connection = FramedConnection(host: tv.host, port: tv.pairingPort, identity: identity)
+        do { identity = try ClientIdentity.loadOrCreate() } catch {
+            DiagnosticLog.shared.record(.pairingFailed(SafeError(error)))
+            throw error
+        }
+        connection = FramedConnection(host: tv.host, port: tv.pairingPort, identity: identity, channel: .pairing)
     }
 
     /// Al terminar, la tele ya está mostrando el código.
     func start() async throws {
+        pending = true
+        DiagnosticLog.shared.record(.pairingStarted)
+        do { try await requestCode() } catch { logFailure(error); throw error }
+        DiagnosticLog.shared.record(.pairingCodeShown)
+    }
+
+    private func requestCode() async throws {
         try await connection.open()
         try await withDeadline(10, on: connection) {
             _ = try await exchange(expecting: 11) { m in
@@ -32,6 +44,12 @@ final class PairingSession {
 
     /// Con `.wrongCode` la sesión sigue abierta y se puede reintentar.
     func finish(code: String) async throws {
+        do { try await verify(code) } catch { logFailure(error); throw error }
+        pending = false
+        DiagnosticLog.shared.record(.paired)
+    }
+
+    private func verify(_ code: String) async throws {
         guard let mine = ClientIdentity.certificate(of: identity).flatMap(ClientIdentity.rsaNumbers),
               let theirs = connection.serverCertificate.flatMap(ClientIdentity.rsaNumbers) else {
             throw TVError.identity("claves")
@@ -43,7 +61,19 @@ final class PairingSession {
         connection.close()
     }
 
-    func cancel() { connection.close() }
+    func cancel() {
+        if pending {
+            pending = false
+            DiagnosticLog.shared.record(.pairingCancelled)
+        }
+        connection.close()
+    }
+
+    private func logFailure(_ error: Error) {
+        guard pending else { return }
+        pending = (error as? TVError) == .wrongCode
+        DiagnosticLog.shared.record(.pairingFailed(SafeError(error)))
+    }
 
     /// SHA-256 de ambas claves públicas y los últimos 4 caracteres del código.
     /// Los primeros 2 tienen que coincidir con el primer byte del resultado.

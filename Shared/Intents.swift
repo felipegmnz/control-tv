@@ -16,7 +16,7 @@ struct PressKeyIntent: LiveActivityIntent {
     func perform() async throws -> some IntentResult {
         #if !WIDGET_EXTENSION
         if let key = RemoteKey(rawValue: code) {
-            try await TVController.shared.press(key)
+            try await TVController.shared.press(key, from: .widget)
         }
         #endif
         return .result()
@@ -34,7 +34,7 @@ struct LaunchAppIntent: LiveActivityIntent {
 
     func perform() async throws -> some IntentResult {
         #if !WIDGET_EXTENSION
-        try await TVController.shared.launch(link)
+        try await TVController.shared.launch(link, from: .widget)
         #endif
         return .result()
     }

@@ -5,9 +5,23 @@ import Foundation
 final class TVController: ObservableObject {
     static let shared = TVController()
 
-    enum Status: Equatable { case noTV, connecting, connected, offline(String), needsPairing }
+    enum Status: Equatable {
+        case noTV, connecting, connected, offline(String), needsPairing
 
-    @Published private(set) var status: Status = .noTV
+        var logged: DiagnosticLog.ConnectionState {
+            switch self {
+            case .noTV: .noTV
+            case .connecting: .connecting
+            case .connected: .connected
+            case .offline: .offline
+            case .needsPairing: .needsPairing
+            }
+        }
+    }
+
+    @Published private(set) var status: Status = .noTV {
+        didSet { if status != oldValue { DiagnosticLog.shared.record(.state(status.logged)) } }
+    }
     @Published private(set) var tv: SavedTV?
     @Published private(set) var volume: VolumeInfo?
     @Published private(set) var isOn = true
@@ -40,9 +54,24 @@ final class TVController: ObservableObject {
 
     func connect() async { _ = try? await activeSession() }
 
-    func press(_ key: RemoteKey) async throws { try await perform { try await $0.press(key) } }
-    func launch(_ link: String) async throws { try await perform { try await $0.launch(link) } }
-    func write(_ text: String) async throws { try await perform { try await $0.write(text) } }
+    func press(_ key: RemoteKey, from origin: DiagnosticLog.Origin = .app) async throws {
+        try await logged(.key(key), origin) { try await $0.press(key) }
+    }
+    func launch(_ link: String, from origin: DiagnosticLog.Origin = .app) async throws {
+        try await logged(.app(KnownApp(link: link)), origin) { try await $0.launch(link) }
+    }
+    func write(_ text: String) async throws { try await logged(.text, .app) { try await $0.write(text) } }
+
+    private func logged(_ order: DiagnosticLog.Order, _ origin: DiagnosticLog.Origin,
+                        _ operation: (RemoteSession) async throws -> Void) async throws {
+        // iOS puede cortar la app en segundo plano: así queda constancia de que la orden llegó.
+        if origin == .widget { DiagnosticLog.shared.record(.orderReceived(order), origin: origin) }
+        do { try await perform(operation) } catch {
+            DiagnosticLog.shared.record(.orderFailed(order, SafeError(error)), origin: origin)
+            throw error
+        }
+        DiagnosticLog.shared.record(.orderSent(order), origin: origin)
+    }
 
     private func disconnect() {
         connecting?.cancel()
@@ -57,6 +86,7 @@ final class TVController: ObservableObject {
     private func perform(_ operation: (RemoteSession) async throws -> Void) async throws {
         let current = try await activeSession()
         do { try await operation(current) } catch {
+            DiagnosticLog.shared.record(.retrying(SafeError(error)))
             current.close()
             if session === current { session = nil }
             try await operation(try await activeSession())
@@ -83,6 +113,7 @@ final class TVController: ObservableObject {
         } catch {
             if connecting == task {
                 connecting = nil
+                DiagnosticLog.shared.record(.connectionFailed(SafeError(error)))
                 status = (error as? TVError) == .notPaired ? .needsPairing : .offline(error.localizedDescription)
             }
             throw error
@@ -108,6 +139,7 @@ final class TVController: ObservableObject {
         new.onClose = { [weak self, weak new] in
             guard let self, let new, self.session === new else { return }
             self.session = nil
+            DiagnosticLog.shared.record(.connectionLost)
             self.status = .offline("Se cortó la conexión.")
         }
         do { try await new.start() } catch { new.close(); throw error }

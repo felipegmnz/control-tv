@@ -25,10 +25,14 @@ final class FramedConnection: @unchecked Sendable {
     private let queue = DispatchQueue(label: "tv.connection")
     private var buffer: [UInt8] = []
     private let peer = Locked<SecCertificate?>(nil)
+    private let address: NumericIP?
+    private let errors: ErrorReporter
 
     var serverCertificate: SecCertificate? { peer.value }
 
-    init(host: String, port: Int, identity: SecIdentity) {
+    init(host: String, port: Int, identity: SecIdentity, channel: DiagnosticLog.Channel) {
+        address = NumericIP(host)
+        errors = ErrorReporter(channel: channel)
         let tls = NWProtocolTLS.Options()
         let options = tls.securityProtocolOptions
         sec_protocol_options_set_min_tls_protocol_version(options, .TLSv12)
@@ -52,18 +56,21 @@ final class FramedConnection: @unchecked Sendable {
     }
 
     func open(timeout: Double = 8) async throws {
+        DiagnosticLog.shared.record(.connecting(errors.channel, address))
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             let once = Once(continuation)
             let lastError = Locked(TVError.timeout)
-            connection.stateUpdateHandler = { state in
+            connection.stateUpdateHandler = { [errors] state in
                 switch state {
-                case .ready: once.finish(.success(()))
-                case .failed(let error): once.finish(.failure(Self.translate(error)))
+                case .ready:
+                    DiagnosticLog.shared.record(.secured(errors.channel))
+                    once.finish(.success(()))
+                case .failed(let error): once.finish(.failure(errors.translate(error)))
                 case .cancelled: once.finish(.failure(lastError.value))
                 case .waiting(let error):
                     // Mientras iOS muestra el permiso de red local también queda "waiting",
                     // por eso solo se corta enseguida si el error es definitivo.
-                    lastError.value = Self.translate(error)
+                    lastError.value = errors.translate(error)
                     if case .posix(.ECONNREFUSED) = error { once.finish(.failure(lastError.value)) }
                     if lastError.value == .notPaired { once.finish(.failure(lastError.value)) }
                 default: break
@@ -79,8 +86,8 @@ final class FramedConnection: @unchecked Sendable {
         frame.rawVarint(UInt64(message.count))
         let data = Data(frame.bytes + message)
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-            connection.send(content: data, completion: .contentProcessed { error in
-                if let error { continuation.resume(throwing: Self.translate(error)) } else { continuation.resume() }
+            connection.send(content: data, completion: .contentProcessed { [errors] error in
+                if let error { continuation.resume(throwing: errors.translate(error)) } else { continuation.resume() }
             })
         }
     }
@@ -106,24 +113,37 @@ final class FramedConnection: @unchecked Sendable {
 
     private func chunk() async throws -> [UInt8] {
         try await withCheckedThrowingContinuation { continuation in
-            connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { data, _, _, error in
+            connection.receive(minimumIncompleteLength: 1, maximumLength: 65_536) { [errors] data, _, _, error in
                 if let data, !data.isEmpty {
                     continuation.resume(returning: [UInt8](data))
                 } else if let error {
-                    continuation.resume(throwing: Self.translate(error))
+                    continuation.resume(throwing: errors.translate(error))
                 } else {
                     continuation.resume(throwing: TVError.closed)
                 }
             }
         }
     }
+}
 
-    private static func translate(_ error: NWError) -> TVError {
+/// Pasa los errores del sistema a los de la app y registra cada uno una sola vez.
+private struct ErrorReporter {
+    let channel: DiagnosticLog.Channel
+    private let last = Locked<NWError?>(nil)
+
+    init(channel: DiagnosticLog.Channel) { self.channel = channel }
+
+    func translate(_ error: NWError) -> TVError {
+        // ECANCELED: la cerró la propia app.
+        if error != .posix(.ECANCELED), error != last.value {
+            last.value = error
+            DiagnosticLog.shared.record(.transportFailed(channel, SafeError(error)))
+        }
         switch error {
-        case .tls: .notPaired
-        case .posix(.ETIMEDOUT): .timeout
-        case .posix(let code): .unreachable(String(cString: strerror(code.rawValue)))
-        default: .unreachable("\(error)")
+        case .tls: return .notPaired
+        case .posix(.ETIMEDOUT): return .timeout
+        case .posix(let code): return .unreachable(String(cString: strerror(code.rawValue)))
+        default: return .unreachable("\(error)")
         }
     }
 }
@@ -156,11 +176,14 @@ final class Once<Value>: @unchecked Sendable {
     private let lock = NSLock()
     private var continuation: CheckedContinuation<Value, Error>?
     init(_ continuation: CheckedContinuation<Value, Error>) { self.continuation = continuation }
-    func finish(_ result: Result<Value, Error>) {
+    /// true si esta fue la respuesta que valió.
+    @discardableResult
+    func finish(_ result: Result<Value, Error>) -> Bool {
         let pending = lock.withLock { () -> CheckedContinuation<Value, Error>? in
             defer { continuation = nil }
             return continuation
         }
         pending?.resume(with: result)
+        return pending != nil
     }
 }

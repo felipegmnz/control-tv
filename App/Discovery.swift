@@ -27,14 +27,24 @@ final class Discovery: ObservableObject {
                 if case .service(let name, _, _, _) = result.endpoint { return name }
                 return nil
             }
-            Task { @MainActor in self?.names = Array(Set(names)).sorted() }
+            Task { @MainActor in
+                guard let self else { return }
+                let sorted = Array(Set(names)).sorted()
+                if sorted != self.names { DiagnosticLog.shared.record(.searchFound(count: sorted.count)) }
+                self.names = sorted
+            }
         }
         browser.stateUpdateHandler = { [weak self] state in
             var blocked = false
             // -65570: iOS no dio permiso de red local.
             if case .waiting(.dns(let code)) = state, code == -65570 { blocked = true }
+            switch state {
+            case .waiting(let error), .failed(let error): DiagnosticLog.shared.record(.searchFailed(SafeError(error)))
+            default: break
+            }
             Task { @MainActor in self?.denied = blocked }
         }
+        DiagnosticLog.shared.record(.searchStarted)
         browser.start(queue: .main)
         self.browser = browser
     }
@@ -54,20 +64,25 @@ final class Discovery: ObservableObject {
         defer { connection.cancel() }
         return try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<String, Error>) in
             let once = Once(continuation)
+            @Sendable func fail(_ reason: Error) {
+                if once.finish(.failure(TVError.timeout)) { DiagnosticLog.shared.record(.addressFailed(SafeError(reason))) }
+            }
             connection.stateUpdateHandler = { state in
                 switch state {
                 case .ready:
                     if case .hostPort(let host, _)? = connection.currentPath?.remoteEndpoint {
                         // "192.168.0.10%en0" → sin la interfaz
-                        once.finish(.success(String("\(host)".prefix { $0 != "%" })))
+                        let ip = String("\(host)".prefix { $0 != "%" })
+                        DiagnosticLog.shared.record(.addressResolved(NumericIP(ip)))
+                        once.finish(.success(ip))
                     } else {
-                        once.finish(.failure(TVError.timeout))
+                        fail(TVError.timeout)
                     }
-                case .failed: once.finish(.failure(TVError.timeout))
+                case .failed(let error): fail(error)
                 default: break
                 }
             }
-            queue.asyncAfter(deadline: .now() + timeout) { once.finish(.failure(TVError.timeout)) }
+            queue.asyncAfter(deadline: .now() + timeout) { fail(TVError.timeout) }
             connection.start(queue: queue)
         }
     }

@@ -25,7 +25,8 @@ final class RemoteSession {
     private var features = 1 | 2 | 4 | 32 | 64 | 512
 
     init(tv: SavedTV) throws {
-        connection = FramedConnection(host: tv.host, port: tv.remotePort, identity: try ClientIdentity.loadOrCreate())
+        connection = FramedConnection(host: tv.host, port: tv.remotePort, identity: try ClientIdentity.loadOrCreate(),
+                                      channel: .control)
     }
 
     /// La tele manda un ping cada 5 s: si hace rato que no llega nada, la conexión
@@ -81,7 +82,9 @@ final class RemoteSession {
             }
         } catch {
             // Si corta antes de decir nada, es que no reconoció el certificado.
-            let reason = !gotMessage && (error as? TVError) == .closed ? TVError.notPaired : error
+            let unrecognized = !gotMessage && (error as? TVError) == .closed
+            if unrecognized { DiagnosticLog.shared.record(.certificateNotRecognized) }
+            let reason = unrecognized ? TVError.notPaired : error
             failure = reason
             connection.close()
             ready?.resume(throwing: reason)
